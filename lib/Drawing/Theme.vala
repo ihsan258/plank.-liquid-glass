@@ -77,6 +77,12 @@ namespace Plank
 		[Description(nick = "inner-stroke-color", blurb = "The color (RGBA) of the inner stroke.")]
 		public Color InnerStrokeColor { get; set; }
 		
+		[Description(nick = "glass-effect", blurb = "Draw the dock background as translucent 'liquid glass' instead of a flat gradient.")]
+		public bool GlassEffect { get; set; }
+		
+		[Description(nick = "glass-shine", blurb = "The strength (0 to 1) of the faint sheen along the top of the glass. 0 disables it.")]
+		public double GlassShine { get; set; }
+		
 		File? theme_folder;
 		Gtk.StyleContext style_context;
 		
@@ -139,6 +145,9 @@ namespace Plank
 			FillStartColor   = { 0.1647, 0.1647, 0.1647, 1.0 };
 			FillEndColor     = { 0.3176, 0.3176, 0.3176, 1.0 };
 			InnerStrokeColor = { 1.0, 1.0, 1.0, 1.0 };
+			
+			GlassEffect = false;
+			GlassShine = 0.0;
 		}
 		
 		/**
@@ -184,6 +193,11 @@ namespace Plank
 		 */
 		public void draw_background (Surface surface)
 		{
+			if (GlassEffect) {
+				draw_glass_background (surface);
+				return;
+			}
+			
 			unowned Cairo.Context cr = surface.Context;
 			Cairo.Pattern gradient;
 			var width = surface.Width;
@@ -219,6 +233,85 @@ namespace Plank
 			
 			cr.set_source (gradient);
 			draw_inner_rect (cr, width, height);
+			cr.stroke ();
+			
+			cr.restore ();
+		}
+		
+		/**
+		 * Draws a translucent "liquid glass" background onto the surface.
+		 *
+		 * The glass stays see-through, so whatever is behind the dock (wallpaper or
+		 * windows) shows through. It adds only what real glass adds: an even, thin
+		 * veil that lifts the blacks a little and softens contrast, and a crisp
+		 * rim that catches light on its edge (strongest on top and bottom).
+		 * Nothing is read from the desktop, and the result is cached by the
+		 * renderer, so this costs nothing while the dock is running.
+		 *
+		 * @param surface the surface to draw on
+		 */
+		void draw_glass_background (Surface surface)
+		{
+			unowned Cairo.Context cr = surface.Context;
+			var width = (double) surface.Width;
+			var height = (double) surface.Height;
+			var lw = double.max (LineWidth, 1);
+			
+			var max_r = double.min (width, height) / 2.0 - lw;
+			var top_r = double.max (double.min (TopRoundness, max_r), 0);
+			var bot_r = double.max (double.min (BottomRoundness, max_r), 0);
+			
+			var x = lw / 2.0, y = lw / 2.0;
+			var w = width - lw, h = height - lw;
+			
+			cr.save ();
+			cr.set_operator (Cairo.Operator.OVER);
+			
+			// 1. Veil: an even, thin tint (FillStart at top, FillEnd at bottom)
+			var tint = new Cairo.Pattern.linear (0, 0, 0, height);
+			tint.add_color_stop_rgba (0, FillStartColor.red, FillStartColor.green, FillStartColor.blue, FillStartColor.alpha);
+			tint.add_color_stop_rgba (1, FillEndColor.red, FillEndColor.green, FillEndColor.blue, FillEndColor.alpha);
+			draw_rounded_rect (cr, x, y, w, h, top_r, bot_r, lw);
+			cr.set_source (tint);
+			cr.fill_preserve ();
+			
+			// 2. Optional sheen along the top edge (off in the shipped themes)
+			var shine = GlassShine.clamp (0.0, 1.0);
+			if (shine > 0.0) {
+				cr.save ();
+				cr.clip ();
+				var sheen = new Cairo.Pattern.linear (0, 0, 0, height * 0.5);
+				sheen.add_color_stop_rgba (0, 1, 1, 1, 0.16 * shine);
+				sheen.add_color_stop_rgba (1, 1, 1, 1, 0);
+				cr.set_source (sheen);
+				cr.paint ();
+				cr.restore ();
+			}
+			cr.new_path ();
+			
+			// 3. Very faint outer hairline (OuterStrokeColor): keeps the glass visible on bright backgrounds
+			draw_rounded_rect (cr, x, y, w, h, top_r, bot_r, lw);
+			cr.set_source_rgba (OuterStrokeColor.red, OuterStrokeColor.green, OuterStrokeColor.blue, OuterStrokeColor.alpha);
+			cr.set_line_width (lw);
+			cr.stroke ();
+			
+			// 4. Rim: a crisp line with a soft shoulder, strongest on top and bottom, softer on the sides
+			var rim = new Cairo.Pattern.linear (0, 0, 0, height);
+			rim.add_color_stop_rgba (0.0, InnerStrokeColor.red, InnerStrokeColor.green, InnerStrokeColor.blue, 0.50 * InnerStrokeColor.alpha);
+			rim.add_color_stop_rgba (0.5, InnerStrokeColor.red, InnerStrokeColor.green, InnerStrokeColor.blue, 0.44 * InnerStrokeColor.alpha);
+			rim.add_color_stop_rgba (1.0, InnerStrokeColor.red, InnerStrokeColor.green, InnerStrokeColor.blue, 0.62 * InnerStrokeColor.alpha);
+			draw_rounded_rect (cr, x + lw, y + lw, w - 2 * lw, h - 2 * lw, double.max (top_r - lw, 0), double.max (bot_r - lw, 0), lw);
+			cr.set_source (rim);
+			cr.set_line_width (lw);
+			cr.stroke ();
+			
+			var shoulder = new Cairo.Pattern.linear (0, 0, 0, height);
+			shoulder.add_color_stop_rgba (0.0, InnerStrokeColor.red, InnerStrokeColor.green, InnerStrokeColor.blue, 0.16 * InnerStrokeColor.alpha);
+			shoulder.add_color_stop_rgba (0.5, InnerStrokeColor.red, InnerStrokeColor.green, InnerStrokeColor.blue, 0.10 * InnerStrokeColor.alpha);
+			shoulder.add_color_stop_rgba (1.0, InnerStrokeColor.red, InnerStrokeColor.green, InnerStrokeColor.blue, 0.22 * InnerStrokeColor.alpha);
+			draw_rounded_rect (cr, x + lw * 2, y + lw * 2, w - 4 * lw, h - 4 * lw, double.max (top_r - 2 * lw, 0), double.max (bot_r - 2 * lw, 0), lw);
+			cr.set_source (shoulder);
+			cr.set_line_width (lw * 1.5);
 			cr.stroke ();
 			
 			cr.restore ();

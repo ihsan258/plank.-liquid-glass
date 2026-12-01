@@ -2,3 +2,6 @@
 /.vscode/
 /.claude/
 /.codex/
+/build/
+/build-deb/
+/*.deb
